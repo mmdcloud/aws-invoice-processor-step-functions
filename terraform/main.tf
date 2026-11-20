@@ -539,3 +539,41 @@ module "start_step_function_lambda" {
   s3_key     = "start_step_function.zip"
   depends_on = [module.start_step_function_code]
 }
+
+# -----------------------------------------------------------------------------------------
+# Monitoring & Observability (CloudWatch Alarms & Operational Dashboard)
+# -----------------------------------------------------------------------------------------
+module "pipeline_monitoring" {
+  source               = "./modules/monitoring"
+  prefix               = "invoice-processor"
+  alarm_sns_topic_arns = [module.invalid_invoice_error_topic.topic_arn]
+  sqs_dlq_name         = module.document_event_dlq.name
+  sqs_queue_name       = module.document_event_queue.name
+  step_function_arn    = module.step_function.arn
+  step_function_name   = "InvoiceProcessingWorkflow"
+  lambda_function_names = [
+    "start-step-function",
+    "table-sanity-check",
+    "extract-table-data"
+  ]
+  dynamodb_table_name = module.invoice_records_dynamodb.name
+}
+
+# -----------------------------------------------------------------------------------------
+# Monitoring & Observability (CloudWatch Alarms & Operational Dashboard)
+# -----------------------------------------------------------------------------------------
+module "pipeline_monitoring" {
+  source                = "./modules/monitoring"
+  prefix                = "invoice-processor"
+  alarm_sns_topic_arns  = [module.invalid_invoice_error_topic.topic_arn]
+  sqs_dlq_name          = module.document_event_dlq.name
+  sqs_queue_name        = module.document_event_queue.name
+  step_function_arn     = module.step_function.arn
+  step_function_name    = "InvoiceProcessingWorkflow"
+  lambda_function_names = [
+    "start-step-function",
+    "table-sanity-check",
+    "extract-table-data"
+  ]
+  dynamodb_table_name   = module.invoice_records_dynamodb.name
+}

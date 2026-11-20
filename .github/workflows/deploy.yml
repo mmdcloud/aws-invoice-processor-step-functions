@@ -1,0 +1,95 @@
+name: Deploy Serverless Invoice Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target deployment environment (staging or prod)"
+        required: true
+        default: "staging"
+        type: choice
+        options:
+          - staging
+          - prod
+      iac_tool:
+        description: "IaC deployment engine (terraform or cloudformation)"
+        required: true
+        default: "terraform"
+        type: choice
+        options:
+          - terraform
+          - cloudformation
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  build-and-package:
+    name: Build & Package Lambda Artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Package Lambda Zip Archives
+        run: |
+          cd src
+          zip -q -r ../terraform/files/start_step_function.zip start_step_function.py
+          zip -q -r ../terraform/files/table_sanity_check.zip table_sanity_check.py
+          zip -q -r ../terraform/files/extract_table_data.zip extract_table_data.py
+          cd ..
+          ls -la terraform/files/*.zip
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lambda-packages
+          path: terraform/files/*.zip
+          retention-days: 1
+
+  deploy-infrastructure:
+    name: Deploy Infrastructure (${{ github.event.inputs.iac_tool }})
+    needs: build-and-package
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download Lambda Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: lambda-packages
+          path: terraform/files/
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+          role-to-assume: ${{ secrets.AWS_DEPLOYMENT_ROLE_ARN }}
+          role-session-name: GitHubActionsDeploymentSession
+
+      - name: Deploy via Terraform
+        if: ${{ github.event.inputs.iac_tool == 'terraform' }}
+        run: |
+          cd terraform
+          terraform init
+          terraform plan -out=tfplan
+          terraform apply -auto-approve tfplan
+
+      - name: Deploy via CloudFormation
+        if: ${{ github.event.inputs.iac_tool == 'cloudformation' }}
+        run: |
+          chmod +x cloudformation/deploy.sh
+          ./cloudformation/deploy.sh \
+            --email "${{ secrets.ALERT_EMAIL }}" \
+            --bucket "${{ vars.LAMBDA_ARTIFACT_BUCKET }}" \
+            --region "${{ vars.AWS_REGION || 'us-east-1' }}" \
+            --env "${{ github.event.inputs.environment }}"

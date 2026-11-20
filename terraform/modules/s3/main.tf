@@ -65,8 +65,8 @@ data "aws_iam_policy_document" "tls_enforcement" {
   count = var.enforce_tls ? 1 : 0
 
   statement {
-    sid     = "EnforceTLSRequestsOnly"
-    effect  = "Deny"
+    sid    = "EnforceTLSRequestsOnly"
+    effect = "Deny"
     principals {
       type        = "*"
       identifiers = ["*"]
@@ -110,6 +110,35 @@ resource "aws_s3_bucket_notification" "bucket_notification" {
     content {
       lambda_function_arn = lambda_function.value["lambda_function_arn"]
       events              = lambda_function.value["events"]
+    }
+  }
+}
+
+# S3 Lifecycle configuration
+resource "aws_s3_bucket_lifecycle_configuration" "lifecycle" {
+  count  = var.enable_lifecycle_rules ? 1 : 0
+  bucket = aws_s3_bucket.bucket.id
+
+  rule {
+    id     = "abort-incomplete-multipart-uploads"
+    status = "Enabled"
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = var.abort_incomplete_multipart_upload_days
+    }
+  }
+
+  rule {
+    id     = "manage-noncurrent-versions"
+    status = var.versioning_enabled == "Enabled" ? "Enabled" : "Disabled"
+
+    noncurrent_version_transition {
+      noncurrent_days = var.noncurrent_version_transition_days
+      storage_class   = "STANDARD_IA"
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = var.noncurrent_version_expiration_days
     }
   }
 }

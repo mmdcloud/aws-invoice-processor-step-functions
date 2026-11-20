@@ -1,0 +1,10 @@
+boto3>=1.34.0
+botocore>=1.34.0
+pytest>=8.0.0
+pytest-cov>=4.1.0
+moto[s3,sqs,stepfunctions,dynamodb]>=5.0.0
+flake8>=7.0.0
+black>=24.0.0
+isort>=5.13.0
+bandit>=1.7.0
+pre-commit>=3.6.0

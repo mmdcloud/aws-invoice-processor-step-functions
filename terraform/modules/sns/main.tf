@@ -3,8 +3,8 @@ data "aws_caller_identity" "current" {}
 # SNS Topic Policy allowing the account owner, Step Functions, and enforcing TLS
 data "aws_iam_policy_document" "sns_topic_policy_document" {
   statement {
-    sid     = "EnforceTLSRequestsOnly"
-    effect  = "Deny"
+    sid    = "EnforceTLSRequestsOnly"
+    effect = "Deny"
     actions = [
       "SNS:Publish",
       "SNS:Subscribe"
@@ -22,8 +22,8 @@ data "aws_iam_policy_document" "sns_topic_policy_document" {
   }
 
   statement {
-    sid     = "AllowAccountOwner"
-    effect  = "Allow"
+    sid    = "AllowAccountOwner"
+    effect = "Allow"
     actions = [
       "SNS:Publish",
       "SNS:GetTopicAttributes",

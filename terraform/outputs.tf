@@ -53,3 +53,18 @@ output "data_storage_failure_topic_arn" {
   description = "ARN of SNS topic for data storage failure notifications"
   value       = module.data_storage_failure_topic.topic_arn
 }
+
+output "cloudwatch_dashboard_name" {
+  description = "Name of the operational CloudWatch dashboard"
+  value       = module.pipeline_monitoring.dashboard_name
+}
+
+output "dlq_alarm_arn" {
+  description = "ARN of the SQS DLQ CloudWatch alarm"
+  value       = module.pipeline_monitoring.dlq_alarm_arn
+}
+
+output "step_function_alarm_arn" {
+  description = "ARN of the Step Functions execution failure CloudWatch alarm"
+  value       = module.pipeline_monitoring.step_function_alarm_arn
+}

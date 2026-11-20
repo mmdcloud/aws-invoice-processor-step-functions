@@ -449,6 +449,19 @@ Resources:
         QueueConfigurations:
           - Event: "s3:ObjectCreated:*"
             QueueArn: !GetAtt DocumentEventQueue.Arn
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortIncompleteMultipartUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+          - Id: ManageNoncurrentVersions
+            Status: Enabled
+            NoncurrentVersionTransitions:
+              - StorageClass: STANDARD_IA
+                TransitionInDays: 30
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 90
       Tags:
         - Key: Project
           Value: invoice-processor
@@ -1089,6 +1102,147 @@ Resources:
       SubnetId: !Ref PrivateSubnet2
       RouteTableId: !Ref PrivateRouteTable
 
+  # -----------------------------------------------------------------------------------------
+  # 10. Monitoring & Observability: CloudWatch Alarms & Operational Dashboard
+  # -----------------------------------------------------------------------------------------
+  DocumentEventDLQAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-dlq-messages-visible"
+      AlarmDescription: "Triggers when any failed invoice events enter the Dead Letter Queue."
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt DocumentEventDLQ.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions:
+        - !Ref InvalidInvoiceErrorTopic
+      OKActions:
+        - !Ref InvalidInvoiceErrorTopic
+
+  StepFunctionFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-step-function-executions-failed"
+      AlarmDescription: "Triggers when an invoice processing state machine execution fails."
+      Namespace: AWS/States
+      MetricName: ExecutionsFailed
+      Dimensions:
+        - Name: StateMachineArn
+          Value: !Ref InvoiceProcessingWorkflow
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions:
+        - !Ref InvalidInvoiceErrorTopic
+      OKActions:
+        - !Ref InvalidInvoiceErrorTopic
+
+  PipelineDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub "${AWS::StackName}-pipeline-dashboard"
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "x": 0,
+              "y": 0,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${DocumentEventQueue.QueueName}", { "stat": "Maximum", "label": "Queue Depth (Incoming)" } ],
+                  [ "AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${DocumentEventDLQ.QueueName}", { "stat": "Maximum", "color": "#d62728", "label": "DLQ Depth (Failures)" } ]
+                ],
+                "period": 60,
+                "region": "${AWS::Region}",
+                "title": "SQS Queue Ingestion & DLQ Backlog",
+                "view": "timeSeries"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12,
+              "y": 0,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/States", "ExecutionsStarted", "StateMachineArn", "${InvoiceProcessingWorkflow}", { "stat": "Sum", "label": "Started" } ],
+                  [ "AWS/States", "ExecutionsSucceeded", "StateMachineArn", "${InvoiceProcessingWorkflow}", { "stat": "Sum", "color": "#2ca02c", "label": "Succeeded" } ],
+                  [ "AWS/States", "ExecutionsFailed", "StateMachineArn", "${InvoiceProcessingWorkflow}", { "stat": "Sum", "color": "#d62728", "label": "Failed" } ]
+                ],
+                "period": 60,
+                "region": "${AWS::Region}",
+                "title": "Step Functions Execution Throughput & Success",
+                "view": "timeSeries"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0,
+              "y": 6,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/Lambda", "Invocations", "FunctionName", "${StartStepFunctionLambda}", { "stat": "Sum", "label": "StartStepFunction Invocations" } ],
+                  [ "AWS/Lambda", "Invocations", "FunctionName", "${TableSanityCheckLambda}", { "stat": "Sum", "label": "TableSanityCheck Invocations" } ],
+                  [ "AWS/Lambda", "Invocations", "FunctionName", "${ExtractTableDataLambda}", { "stat": "Sum", "label": "ExtractTableData Invocations" } ]
+                ],
+                "period": 60,
+                "region": "${AWS::Region}",
+                "title": "Lambda Invocations",
+                "view": "timeSeries"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12,
+              "y": 6,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/Lambda", "Errors", "FunctionName", "${StartStepFunctionLambda}", { "stat": "Sum", "color": "#d62728", "label": "StartStepFunction Errors" } ],
+                  [ "AWS/Lambda", "Errors", "FunctionName", "${TableSanityCheckLambda}", { "stat": "Sum", "color": "#d62728", "label": "TableSanityCheck Errors" } ],
+                  [ "AWS/Lambda", "Errors", "FunctionName", "${ExtractTableDataLambda}", { "stat": "Sum", "color": "#d62728", "label": "ExtractTableData Errors" } ]
+                ],
+                "period": 60,
+                "region": "${AWS::Region}",
+                "title": "Lambda Execution Errors",
+                "view": "timeSeries"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0,
+              "y": 12,
+              "width": 24,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/DynamoDB", "ConsumedReadCapacityUnits", "TableName", "${InvoiceRecordsTable}", { "stat": "Sum", "label": "Consumed Read Units" } ],
+                  [ "AWS/DynamoDB", "ConsumedWriteCapacityUnits", "TableName", "${InvoiceRecordsTable}", { "stat": "Sum", "label": "Consumed Write Units" } ]
+                ],
+                "period": 60,
+                "region": "${AWS::Region}",
+                "title": "DynamoDB Consumed Read / Write Throughput",
+                "view": "timeSeries"
+              }
+            }
+          ]
+        }
+
 # -----------------------------------------------------------------------------------------
 # Outputs: Key Resources & Cross-Stack References
 # -----------------------------------------------------------------------------------------
@@ -1158,4 +1312,22 @@ Outputs:
     Value: !If [CreateVpcCondition, !Ref VPC, "N/A"]
     Export:
       Name: !Sub "${AWS::StackName}-VpcId"
+
+  PipelineDashboardName:
+    Description: "Name of the CloudWatch operational dashboard"
+    Value: !Ref PipelineDashboard
+    Export:
+      Name: !Sub "${AWS::StackName}-PipelineDashboardName"
+
+  DocumentEventDLQAlarmArn:
+    Description: "ARN of the SQS Dead Letter Queue CloudWatch alarm"
+    Value: !GetAtt DocumentEventDLQAlarm.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-DocumentEventDLQAlarmArn"
+
+  StepFunctionFailedAlarmArn:
+    Description: "ARN of the Step Functions execution failure CloudWatch alarm"
+    Value: !GetAtt StepFunctionFailedAlarm.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-StepFunctionFailedAlarmArn"
 

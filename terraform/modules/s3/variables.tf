@@ -100,3 +100,27 @@ variable "enforce_tls" {
   default     = true
   description = "Whether to deny HTTP/unencrypted TLS requests to this bucket"
 }
+
+variable "enable_lifecycle_rules" {
+  type        = bool
+  default     = true
+  description = "Enable S3 lifecycle configuration rules"
+}
+
+variable "abort_incomplete_multipart_upload_days" {
+  type        = number
+  default     = 7
+  description = "Number of days after which incomplete multipart uploads are aborted"
+}
+
+variable "noncurrent_version_expiration_days" {
+  type        = number
+  default     = 90
+  description = "Number of days after which noncurrent versions expire"
+}
+
+variable "noncurrent_version_transition_days" {
+  type        = number
+  default     = 30
+  description = "Number of days after which noncurrent versions transition to STANDARD_IA"
+}

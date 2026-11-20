@@ -237,14 +237,18 @@ Detailed attribute inspector for `invoice.pdf` showing parsed invoice rows, indi
 | Domain | Control | Implementation Details |
 | :--- | :--- | :--- |
 | **Resilience** | **Partial Batch Failure Handling** | `start-step-function` uses `ReportBatchItemFailures`. Only poison records stay unacknowledged in SQS, while valid records in the same batch proceed. |
+| **Resilience** | **Distributed Idempotency** | Deterministic Step Functions execution names based on S3 key and record hash prevent duplicate workflow executions during SQS retries. |
 | **Resilience** | **Dead-Letter Queue (DLQ)** | Messages failing processing 3 times redrive to `document-event-dlq` with a **14-day** retention period. |
 | **Resilience** | **Redrive Allow Policy** | SQS DLQ explicitly restricts redrive sources to `document-event-queue` to prevent unauthorized message injection. |
 | **Resilience** | **Step Function Retries** | Automatic retry policies on `Lambda.ServiceException`, `Lambda.AWSLambdaException`, `Lambda.SdkClientException`, and `Lambda.TooManyRequestsException` with exponential backoff and full jitter. |
 | **Data Integrity** | **S3 Key URL Decoding** | S3 object keys with spaces, plus signs, and percent-encoded characters (`urllib.parse.unquote_plus`) are accurately resolved, eliminating Textract 404s. |
 | **Data Integrity** | **Non-Destructive State** | Tasks specify `ResultPath: $.validation_result` and `ResultPath: $.extraction_result` so the initial S3 metadata is never overwritten. |
+| **Data Governance** | **S3 Lifecycle Rules** | Automatically aborts incomplete multipart uploads after 7 days and transitions non-current versions to `STANDARD_IA` after 30 days. |
 | **Security** | **Enforce TLS In-Transit** | Mandatory `Deny` statements for `aws:SecureTransport: "false"` on S3 Buckets, SQS Queues, and SNS Topics. |
 | **Security** | **Encryption at Rest** | Default AES256 encryption on S3, SQS-managed server-side encryption (`SqsManagedSseEnabled`), DynamoDB table encryption, and SNS KMS encryption (`alias/aws/sns`). |
 | **Security** | **Least-Privilege IAM** | Scoped IAM roles per component. Wildcard `s3:*` is replaced with `s3:GetObject`, `s3:HeadObject`, and `s3:ListBucket`. |
+| **Observability** | **CloudWatch Alarms** | Real-time alarms for SQS DLQ messages (`ApproximateNumberOfMessagesVisible >= 1`), Step Functions failures, and Lambda errors. |
+| **Observability** | **Operational Dashboard** | Single-pane CloudWatch Dashboard visualizing queue depth, throughput, error rates, and DynamoDB consumed capacity. |
 | **Observability** | **Active X-Ray Tracing** | End-to-end distributed tracing enabled across Lambda (`Active` mode) and Step Functions. |
 | **Observability** | **CloudWatch Log Management** | Dedicated log groups created with explicit `30-day` retention periods to prevent unmanaged, indefinite storage accumulation. |
 | **Durability** | **DynamoDB PITR & TTL** | Point-in-time recovery (PITR) enabled; auto-expiration of processed invoice records configured via `TimeToExist` (30 days). |
@@ -255,6 +259,10 @@ Detailed attribute inspector for `invoice.pdf` showing parsed invoice rows, indi
 
 ```
 .
+├── .github/                                # CI/CD Automation & Quality Gates
+│   └── workflows/
+│       ├── ci.yml                         # Automated linting, bandit security scan & unit testing
+│       └── deploy.yml                     # Multi-environment deployment pipeline (staging / prod)
 ├── cloudformation/                         # Production AWS CloudFormation Infrastructure
 │   ├── deploy.sh                          # Automated build, package, upload & deployment script
 │   ├── parameters-dev.json                # Parameter values for Development stage
@@ -277,7 +285,8 @@ Detailed attribute inspector for `invoice.pdf` showing parsed invoice rows, indi
 ├── src/                                   # Lambda Function Source Code (Python 3.12)
 │   ├── extract_table_data.py              # OCR extraction, row formatting & DynamoDB persistence
 │   ├── start_step_function.py             # SQS batch consumer with failure reporting & execution starter
-│   └── table_sanity_check.py              # Textract TABLE structural validation
+│   ├── table_sanity_check.py              # Textract TABLE structural validation
+│   └── requirements.txt                   # Lambda production runtime dependencies
 ├── terraform/                             # Production Terraform Infrastructure (>= 1.6)
 │   ├── files/                             # Lambda zip archives & state machine JSON definition
 │   │   ├── extract_table_data.zip
@@ -288,7 +297,8 @@ Detailed attribute inspector for `invoice.pdf` showing parsed invoice rows, indi
 │   │   ├── dynamodb/                      # DynamoDB table module (SSE, PITR, TTL)
 │   │   ├── iam/                           # Scoped IAM roles and policies module
 │   │   ├── lambda/                        # Lambda module (X-Ray, managed CloudWatch log group)
-│   │   ├── s3/                            # S3 module (Public access block, SSE, TLS deny policy)
+│   │   ├── monitoring/                    # CloudWatch Alarms & Operational Dashboard module
+│   │   ├── s3/                            # S3 module (Public access block, SSE, Lifecycle, TLS deny)
 │   │   ├── sns/                           # SNS module (KMS CMK, TLS deny policy, email subs)
 │   │   ├── sqs/                           # SQS module (SSE, DLQ redrive, TLS deny policy)
 │   │   ├── step-function/                 # Step Functions state machine (Logging, X-Ray)
@@ -298,7 +308,15 @@ Detailed attribute inspector for `invoice.pdf` showing parsed invoice rows, indi
 │   ├── provider.tf                        # AWS Provider definition & global tags
 │   ├── terraform.tfvars                   # Deployment configuration inputs
 │   └── variables.tf                       # Input variable declarations
+├── tests/                                 # Automated Unit & Integration Test Suite
+│   ├── conftest.py                        # Test configuration and mock credentials
+│   ├── test_extract_table_data.py         # Tests for Textract extraction and DynamoDB persistence
+│   ├── test_start_step_function.py        # Tests for SQS consumer and idempotency
+│   └── test_table_sanity_check.py         # Tests for table sanity check and validation
 ├── .gitignore                             # Git ignore rules
+├── .pre-commit-config.yaml                # Git pre-commit hooks for formatting and linting
+├── pyproject.toml                         # Project metadata and tooling configurations
+├── requirements-dev.txt                   # Developer and testing dependencies
 └── README.md                              # Main enterprise documentation
 ```
 
@@ -463,6 +481,20 @@ aws cloudformation deploy \
 
 ## 🧪 End-to-End Verification & Testing
 
+### Automated Unit & Regression Tests
+
+The project includes an automated test suite covering all Lambda handlers, S3 key unquoting, Textract error handling, partial batch failures, and Step Functions idempotency deduplication:
+
+```bash
+# Run unit tests using Python's built-in test runner
+python3 -m unittest discover -s tests -p "test_*.py" -v
+
+# Or run via pytest with code coverage (dev environment)
+pytest --cov=src --cov-report=term-missing tests/
+```
+
+---
+
 ### Test 1: Happy Path (Valid Invoice with Single Table)
 
 1. Obtain the generated invoices bucket name from Terraform or CloudFormation outputs:
@@ -594,6 +626,17 @@ aws sqs get-queue-attributes \
 aws sqs get-queue-attributes \
   --queue-url "$(terraform -chdir=terraform output -raw document_event_dlq_url)" \
   --attribute-names ApproximateNumberOfMessages
+```
+
+#### 4. Monitor CloudWatch Alarms & Operational Dashboard
+```bash
+# Check CloudWatch Alarms state
+aws cloudwatch describe-alarms \
+  --alarm-names "invoice-processor-dlq-messages-visible" "invoice-processor-step-function-executions-failed"
+
+# View CloudWatch Dashboard details
+aws cloudwatch get-dashboard \
+  --dashboard-name "invoice-processor-pipeline-dashboard"
 ```
 
 ### Common Issues & Remediation

@@ -73,11 +73,16 @@ cloudformation/
    - SQS Dead Letter Queue (DLQ) configured with 14-day message retention for failed events.
    - Step Functions automatic retries with full jitter backoff on transient Lambda errors.
    - SNS topics configured with dual authorization allowing both the AWS account owner and `states.amazonaws.com` (Step Functions).
-5. **Observability & Logging**:
+5. **Observability, Metrics & Dashboards**:
    - Dedicated CloudWatch Log Groups for each Lambda function with configurable retention (default: 30 days in prod).
    - Step Functions execution logging enabled to CloudWatch (`/aws/vendedlogs/states/...`).
-   - AWS X-Ray Active Tracing enabled on Step Functions state machine.
-6. **Least Privilege IAM**:
+   - AWS X-Ray Active Tracing enabled on Step Functions state machine and all Lambda functions.
+   - Automated CloudWatch Metric Alarms on SQS Dead Letter Queue (DLQ messages >= 1) and Step Functions execution failures.
+   - Comprehensive Operational CloudWatch Dashboard visualizing queue backlog, throughput, Lambda errors, and DynamoDB consumed units.
+6. **Data Lifecycle & Storage Governance**:
+   - Automated S3 Lifecycle configuration to abort incomplete multipart uploads after 7 days and transition noncurrent versions.
+   - DynamoDB automated 30-day Time-To-Live (TTL) record expiration.
+7. **Least Privilege IAM**:
    - Distinct, scoped IAM roles for each pipeline component with exact resource ARNs.
 
 ---
