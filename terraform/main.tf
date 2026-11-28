@@ -102,7 +102,7 @@ module "invoices_bucket" {
     ]
     lambda_function = []
   }
-  depends_on = [aws_sqs_queue_policy.document_event_queue_policy]
+  depends_on = [module.document_event_queue]
 }
 
 module "extract_table_data_function_code" {
@@ -167,14 +167,17 @@ resource "aws_lambda_event_source_mapping" "document_event_queue_trigger" {
 
 # Dead Letter Queue for failed S3 events
 module "document_event_dlq" {
-  source                     = "./modules/sqs"
-  queue_name                 = "document-event-dlq"
-  delay_seconds              = 0
-  max_message_size           = 262144
-  message_retention_seconds  = 1209600 # 14 days
-  visibility_timeout_seconds = 180
-  receive_wait_time_seconds  = 20
-  sqs_managed_sse_enabled    = true
+  source                           = "./modules/sqs"
+  queue_name                       = "document-event-dlq"
+  delay_seconds                    = 0
+  max_message_size                 = 262144
+  message_retention_seconds        = 1209600 # 14 days
+  visibility_timeout_seconds       = 180
+  receive_wait_time_seconds        = 20
+  sqs_managed_sse_enabled          = true
+  enforce_tls                      = true
+  redrive_permission               = "byQueue"
+  redrive_allow_source_queue_names = ["document-event-queue"]
 }
 
 # Main SQS Queue for buffering S3 events
@@ -187,75 +190,31 @@ module "document_event_queue" {
   visibility_timeout_seconds = 180
   receive_wait_time_seconds  = 20
   sqs_managed_sse_enabled    = true
+  enforce_tls                = true
   redrive_policy = jsonencode({
     deadLetterTargetArn = module.document_event_dlq.arn
     maxReceiveCount     = 3
   })
-}
-
-# Redrive allow policy on DLQ to restrict redrive source queues
-resource "aws_sqs_queue_redrive_allow_policy" "document_event_dlq_redrive_allow" {
-  queue_url = module.document_event_dlq.url
-  redrive_allow_policy = jsonencode({
-    redrivePermission = "byQueue"
-    sourceQueueArns   = [module.document_event_queue.arn]
-  })
-}
-
-# Queue policy for main SQS queue enforcing TLS and allowing S3 bucket notifications
-resource "aws_sqs_queue_policy" "document_event_queue_policy" {
-  queue_url = module.document_event_queue.url
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid       = "EnforceTLSRequestsOnly"
-        Effect    = "Deny"
-        Principal = "*"
-        Action    = "sqs:*"
-        Resource  = module.document_event_queue.arn
-        Condition = {
-          Bool = {
-            "aws:SecureTransport" = "false"
-          }
+  queue_policy_statements = {
+    allow_s3_events = {
+      sid     = "AllowS3EventsToSendMessages"
+      effect  = "Allow"
+      actions = ["sqs:SendMessage"]
+      principals = [
+        {
+          type        = "Service"
+          identifiers = ["s3.amazonaws.com"]
         }
-      },
-      {
-        Sid       = "AllowS3EventsToSendMessages"
-        Effect    = "Allow"
-        Principal = { Service = "s3.amazonaws.com" }
-        Action    = "sqs:SendMessage"
-        Resource  = module.document_event_queue.arn
-        Condition = {
-          ArnEquals = {
-            "aws:SourceArn" = "arn:aws:s3:::invoices-${random_id.id.hex}"
-          }
+      ]
+      conditions = [
+        {
+          test     = "ArnEquals"
+          variable = "aws:SourceArn"
+          values   = ["arn:aws:s3:::invoices-${random_id.id.hex}"]
         }
-      }
-    ]
-  })
-}
-
-# Queue policy for DLQ enforcing TLS
-resource "aws_sqs_queue_policy" "document_event_dlq_policy" {
-  queue_url = module.document_event_dlq.url
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid       = "EnforceTLSRequestsOnly"
-        Effect    = "Deny"
-        Principal = "*"
-        Action    = "sqs:*"
-        Resource  = module.document_event_dlq.arn
-        Condition = {
-          Bool = {
-            "aws:SecureTransport" = "false"
-          }
-        }
-      }
-    ]
-  })
+      ]
+    }
+  }
 }
 
 # -----------------------------------------------------------------------------------------
@@ -557,23 +516,4 @@ module "pipeline_monitoring" {
     "extract-table-data"
   ]
   dynamodb_table_name = module.invoice_records_dynamodb.name
-}
-
-# -----------------------------------------------------------------------------------------
-# Monitoring & Observability (CloudWatch Alarms & Operational Dashboard)
-# -----------------------------------------------------------------------------------------
-module "pipeline_monitoring" {
-  source                = "./modules/monitoring"
-  prefix                = "invoice-processor"
-  alarm_sns_topic_arns  = [module.invalid_invoice_error_topic.topic_arn]
-  sqs_dlq_name          = module.document_event_dlq.name
-  sqs_queue_name        = module.document_event_queue.name
-  step_function_arn     = module.step_function.arn
-  step_function_name    = "InvoiceProcessingWorkflow"
-  lambda_function_names = [
-    "start-step-function",
-    "table-sanity-check",
-    "extract-table-data"
-  ]
-  dynamodb_table_name   = module.invoice_records_dynamodb.name
 }
