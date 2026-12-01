@@ -1,3 +1,6 @@
+
+data "aws_region" "current" {}
+
 resource "random_id" "id" {
   byte_length = 8
 }
@@ -502,18 +505,161 @@ module "start_step_function_lambda" {
 # -----------------------------------------------------------------------------------------
 # Monitoring & Observability (CloudWatch Alarms & Operational Dashboard)
 # -----------------------------------------------------------------------------------------
-module "pipeline_monitoring" {
-  source               = "./modules/monitoring"
-  prefix               = "invoice-processor"
-  alarm_sns_topic_arns = [module.invalid_invoice_error_topic.topic_arn]
-  sqs_dlq_name         = module.document_event_dlq.name
-  sqs_queue_name       = module.document_event_queue.name
-  step_function_arn    = module.step_function.arn
-  step_function_name   = "InvoiceProcessingWorkflow"
-  lambda_function_names = [
+module "dlq_messages_alarm" {
+  source              = "./modules/cloudwatch/cloudwatch-alarm"
+  alarm_name          = "invoice-processor-dlq-messages-visible"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  namespace           = "AWS/SQS"
+  period              = 60
+  statistic           = "Maximum"
+  threshold           = 1
+  alarm_description   = "Triggers when any failed invoice events enter the Dead Letter Queue."
+  alarm_actions       = [module.invalid_invoice_error_topic.topic_arn]
+  ok_actions          = [module.invalid_invoice_error_topic.topic_arn]
+
+  dimensions = {
+    QueueName = module.document_event_dlq.name
+  }
+}
+
+module "step_function_failures_alarm" {
+  source              = "./modules/cloudwatch/cloudwatch-alarm"
+  alarm_name          = "invoice-processor-step-function-executions-failed"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  metric_name         = "ExecutionsFailed"
+  namespace           = "AWS/States"
+  period              = 60
+  statistic           = "Sum"
+  threshold           = 1
+  alarm_description   = "Triggers when an invoice processing state machine execution fails."
+  alarm_actions       = [module.invalid_invoice_error_topic.topic_arn]
+  ok_actions          = [module.invalid_invoice_error_topic.topic_arn]
+
+  dimensions = {
+    StateMachineArn = module.step_function.arn
+  }
+}
+
+module "lambda_errors_alarm" {
+  for_each = toset([
     "start-step-function",
     "table-sanity-check",
     "extract-table-data"
-  ]
-  dynamodb_table_name = module.invoice_records_dynamodb.name
+  ])
+  source              = "./modules/cloudwatch/cloudwatch-alarm"
+  alarm_name          = "invoice-processor-${each.value}-errors"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  metric_name         = "Errors"
+  namespace           = "AWS/Lambda"
+  period              = 60
+  statistic           = "Sum"
+  threshold           = 1
+  alarm_description   = "Triggers when Lambda ${each.value} encounters execution errors."
+  alarm_actions       = [module.invalid_invoice_error_topic.topic_arn]
+  ok_actions          = []
+
+  dimensions = {
+    FunctionName = each.value
+  }
+}
+
+# Comprehensive Operational CloudWatch Dashboard
+module "pipeline_dashboard" {
+  source         = "./modules/cloudwatch/cloudwatch-dashboard"
+  dashboard_name = "invoice-processor-pipeline-dashboard"
+
+  dashboard_body = jsonencode({
+    widgets = [
+      {
+        type   = "metric"
+        x      = 0
+        y      = 0
+        width  = 12
+        height = 6
+        properties = {
+          metrics = [
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", module.document_event_queue.name, { "stat" : "Maximum", "label" : "Queue Depth (Incoming)" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", module.document_event_dlq.name, { "stat" : "Maximum", "color" : "#d62728", "label" : "DLQ Depth (Failures)" }]
+          ]
+          period = 60
+          region = data.aws_region.current.name
+          title  = "SQS Queue Ingestion & DLQ Backlog"
+          view   = "timeSeries"
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 0
+        width  = 12
+        height = 6
+        properties = {
+          metrics = [
+            ["AWS/States", "ExecutionsStarted", "StateMachineArn", module.step_function.arn, { "stat" : "Sum", "label" : "Started" }],
+            ["AWS/States", "ExecutionsSucceeded", "StateMachineArn", module.step_function.arn, { "stat" : "Sum", "color" : "#2ca02c", "label" : "Succeeded" }],
+            ["AWS/States", "ExecutionsFailed", "StateMachineArn", module.step_function.arn, { "stat" : "Sum", "color" : "#d62728", "label" : "Failed" }]
+          ]
+          period = 60
+          region = data.aws_region.current.name
+          title  = "Step Functions Execution Throughput & Success"
+          view   = "timeSeries"
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 6
+        width  = 12
+        height = 6
+        properties = {
+          metrics = [
+            for fn in ["start-step-function", "table-sanity-check", "extract-table-data"] :
+            ["AWS/Lambda", "Invocations", "FunctionName", fn, { "stat" : "Sum", "label" : "${fn} Invocations" }]
+          ]
+          period = 60
+          region = data.aws_region.current.name
+          title  = "Lambda Invocations"
+          view   = "timeSeries"
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 6
+        width  = 12
+        height = 6
+        properties = {
+          metrics = [
+            for fn in ["start-step-function", "table-sanity-check", "extract-table-data"] :
+            ["AWS/Lambda", "Errors", "FunctionName", fn, { "stat" : "Sum", "color" : "#d62728", "label" : "${fn} Errors" }]
+          ]
+          period = 60
+          region = data.aws_region.current.name
+          title  = "Lambda Execution Errors"
+          view   = "timeSeries"
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 12
+        width  = 24
+        height = 6
+        properties = {
+          metrics = [
+            ["AWS/DynamoDB", "ConsumedReadCapacityUnits", "TableName", module.invoice_records_dynamodb.name, { "stat" : "Sum", "label" : "Consumed Read Units" }],
+            ["AWS/DynamoDB", "ConsumedWriteCapacityUnits", "TableName", module.invoice_records_dynamodb.name, { "stat" : "Sum", "label" : "Consumed Write Units" }]
+          ]
+          period = 60
+          region = data.aws_region.current.name
+          title  = "DynamoDB Consumed Read / Write Throughput"
+          view   = "timeSeries"
+        }
+      }
+    ]
+  })
 }

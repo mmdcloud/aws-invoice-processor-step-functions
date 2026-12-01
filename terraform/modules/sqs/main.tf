@@ -82,7 +82,7 @@ data "aws_iam_policy_document" "queue_policy_document" {
       sid       = statement.value.sid
       effect    = statement.value.effect
       actions   = statement.value.actions
-      resources = statement.value.resources != null && length(statement.value.resources) > 0 ? statement.value.resources : [aws_sqs_queue.queue.arn]
+      resources = try(length(statement.value.resources) > 0, false) ? statement.value.resources : [aws_sqs_queue.queue.arn]
 
       dynamic "principals" {
         for_each = statement.value.principals

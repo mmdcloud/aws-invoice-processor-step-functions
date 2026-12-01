@@ -123,6 +123,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "lifecycle" {
     id     = "abort-incomplete-multipart-uploads"
     status = "Enabled"
 
+    filter {}
+
     abort_incomplete_multipart_upload {
       days_after_initiation = var.abort_incomplete_multipart_upload_days
     }
@@ -131,6 +133,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "lifecycle" {
   rule {
     id     = "manage-noncurrent-versions"
     status = var.versioning_enabled == "Enabled" ? "Enabled" : "Disabled"
+
+    filter {}
 
     noncurrent_version_transition {
       noncurrent_days = var.noncurrent_version_transition_days

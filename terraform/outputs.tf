@@ -56,15 +56,15 @@ output "data_storage_failure_topic_arn" {
 
 output "cloudwatch_dashboard_name" {
   description = "Name of the operational CloudWatch dashboard"
-  value       = module.pipeline_monitoring.dashboard_name
+  value       = module.pipeline_dashboard.dashboard_name
 }
 
 output "dlq_alarm_arn" {
   description = "ARN of the SQS DLQ CloudWatch alarm"
-  value       = module.pipeline_monitoring.dlq_alarm_arn
+  value       = module.dlq_messages_alarm.arn
 }
 
 output "step_function_alarm_arn" {
   description = "ARN of the Step Functions execution failure CloudWatch alarm"
-  value       = module.pipeline_monitoring.step_function_alarm_arn
+  value       = module.step_function_failures_alarm.arn
 }
